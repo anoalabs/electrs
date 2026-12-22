@@ -555,7 +555,13 @@ async fn run_server(config: Arc<Config>, query: Arc<Query>, rx: oneshot::Receive
                     let uri = req.uri().clone();
                     let body = hyper::body::to_bytes(req.into_body()).await?;
 
-                    let mut resp = handle_request(method, uri, body, &query, &config)
+                    // handle_request is synchronous and can block for many seconds (e.g. the
+                    // first stats computation for an address with 100k+ txs). block_in_place
+                    // hands this worker's queued tasks to another thread first, so requests on
+                    // other connections are not stuck behind it.
+                    let mut resp = tokio::task::block_in_place(|| {
+                        handle_request(method, uri, body, &query, &config)
+                    })
                         .unwrap_or_else(|err| {
                             warn!("{:?}", err);
                             Response::builder()
