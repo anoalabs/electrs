@@ -300,7 +300,13 @@ impl Indexer {
         self.store.txstore_db.put_sync(b"t", &serialize(&tip));
 
         let mut headers = self.store.indexed_headers.write().unwrap();
-        headers.apply(new_headers);
+        if new_headers.is_empty() {
+            // the tip is a block we already have: the same one, or an earlier one if blocks were
+            // rolled back and nothing replaced them yet
+            headers.truncate_to(&tip);
+        } else {
+            headers.apply(new_headers);
+        }
         assert_eq!(tip, *headers.tip());
 
         if let FetchFrom::BlkFiles = self.from {
@@ -604,6 +610,10 @@ impl ChainQuery {
             .map(TxHistoryRow::from_row)
             .filter_map(|history| {
                 self.tx_confirming_block(&history.get_txid())
+                    // drop history entries that were previously confirmed in a re-orged block and later
+                    // confirmed again at a different height (as stats_delta does). a funding entry left by
+                    // an orphaned block above the one spending it would bring the spent output back.
+                    .filter(|b| b.height == history.key.confirmed_height as usize)
                     .map(|b| (history, b))
             });
 
@@ -1638,12 +1648,15 @@ struct UtxoCacheRow {
 }
 
 impl UtxoCacheRow {
+    // was 'U' while spent outputs could be brought back by a reorg: sets saved then are never read again
+    const CODE: u8 = b'u';
+
     fn new(scripthash: &[u8], utxos: &UtxoMap, blockhash: &BlockHash) -> Self {
         let utxos_cache = make_utxo_cache(utxos);
 
         UtxoCacheRow {
             key: ScriptCacheKey {
-                code: b'U',
+                code: UtxoCacheRow::CODE,
                 scripthash: full_hash(scripthash),
             },
             value: bincode::serialize_little(&(utxos_cache, blockhash)).unwrap(),
@@ -1651,7 +1664,7 @@ impl UtxoCacheRow {
     }
 
     pub fn key(scripthash: &[u8]) -> Bytes {
-        [b"U", scripthash].concat()
+        [&[UtxoCacheRow::CODE], scripthash].concat()
     }
 
     fn into_row(self) -> DBRow {

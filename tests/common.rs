@@ -6,9 +6,7 @@ use log::LevelFilter;
 use stderrlog::StdErrLog;
 use tempfile::TempDir;
 
-use serde_json::json;
-#[cfg(feature = "liquid")]
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[cfg(not(feature = "liquid"))]
 use bitcoind::{self as noded, BitcoinD as NodeD};
@@ -220,6 +218,34 @@ impl TestRunner {
         )?;
         self.sync()?;
         Ok(txid)
+    }
+
+    /// Spend one output of the node's wallet to `dest`, whole. Not synced, returns the txid.
+    #[cfg(not(feature = "liquid"))]
+    pub fn spend(&self, txid: &Txid, vout: u32, dest: &Address, btc: f64) -> Result<Txid> {
+        let node = self.node_client();
+        let raw: Value = node.call(
+            "createrawtransaction",
+            &[
+                json!([{ "txid": txid, "vout": vout }]),
+                json!([{ dest.to_string(): btc }]),
+            ],
+        )?;
+        let signed: Value = node.call("signrawtransactionwithwallet", &[raw])?;
+        Ok(node.call("sendrawtransaction", &[signed["hex"].clone()])?)
+    }
+
+    /// Pay `dest` from the oldest coinbase, which stays mature when a few blocks are rolled back
+    /// (`send` may pick one that does not, and the payment would be dropped by the node).
+    #[cfg(not(feature = "liquid"))]
+    pub fn send_mature(&self, dest: &Address, btc: f64) -> Result<Txid> {
+        let unspent: Vec<Value> = self.node_client().call("listunspent", &[])?;
+        let oldest = unspent
+            .iter()
+            .max_by_key(|coin| coin["confirmations"].as_u64())
+            .expect("a mature coin");
+        let txid = serde_json::from_value(oldest["txid"].clone()).expect("a txid");
+        self.spend(&txid, oldest["vout"].as_u64().unwrap() as u32, dest, btc)
     }
 
     #[cfg(feature = "liquid")]

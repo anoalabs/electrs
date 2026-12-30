@@ -210,6 +210,19 @@ impl HeaderList {
         }
     }
 
+    /// Drop every header above `tip`, which must be part of the chain.
+    #[trace]
+    pub fn truncate_to(&mut self, tip: &BlockHash) {
+        let height = self
+            .header_by_blockhash(tip)
+            .unwrap_or_else(|| panic!("{} is not part of the blockchain", tip))
+            .height();
+        for removed in self.headers.split_off(height + 1) {
+            self.heights.remove(removed.hash());
+        }
+        self.tip = *tip;
+    }
+
     #[trace]
     pub fn header_by_blockhash(&self, blockhash: &BlockHash) -> Option<&HeaderEntry> {
         let height = self.heights.get(blockhash)?;
